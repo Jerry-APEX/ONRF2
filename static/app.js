@@ -8,7 +8,10 @@
     verifying = false;
   let cardsLoaded = "",
     sampleRequest = 0,
-    audio = null;
+    audio = null,
+    retryRequest = null,
+    lookedUpTicket = null;
+  const scanMemory = new window.ScanMemory();
   const kindNames = {
     WHITE: "WHITE TICKET",
     MAIN: "MAIN TICKET",
@@ -48,14 +51,20 @@
         if (response.status === 401 && user && path !== "/api/login") {
           signedOut("Your session has expired. Please sign in again.");
         }
-        throw new Error(data.message || "The request could not be completed.");
+        const failure = new Error(
+          data.message || "The request could not be completed.",
+        );
+        failure.outcomeUnknown = response.status >= 500;
+        throw failure;
       }
       return data;
     } catch (error) {
       if (error.name === "AbortError" || error instanceof TypeError) {
-        throw new Error(
-          "Connection interrupted. Check recent records before retrying.",
+        const failure = new Error(
+          "Connection interrupted. This entry is not confirmed. Tap TRY AGAIN.",
         );
+        failure.outcomeUnknown = true;
+        throw failure;
       }
       throw error;
     } finally {
@@ -104,7 +113,10 @@
           : starting
             ? "Allow camera access when your browser asks. Opening the rear camera…"
             : live
-              ? "Scanning… Hold steady. After a result, remove this ticket before scanning the next."
+              ? "Scanning… Hold the ticket inside the frame. After a result, remove it before scanning the next." +
+                ("wakeLock" in navigator
+                  ? ""
+                  : " Turn off this phone's auto-lock while scanning.")
               : "Use the rear camera. Keep the ticket steady and avoid glare.";
     },
   });
@@ -192,6 +204,12 @@
     csrf = "";
     user = null;
     cardsLoaded = "";
+    retryRequest = null;
+    lookedUpTicket = null;
+    scanMemory.clear();
+    $("lookupResult").hidden = true;
+    $("lookupMessage").textContent = "";
+    $("lookupSerial").value = "";
     ++sampleRequest;
     $("sampleCollection").value = "alphanumeric-20";
     $("sampleCards").replaceChildren();
@@ -269,6 +287,7 @@
     $("resultDetails").hidden = true;
     $("resultDetails").replaceChildren();
     $("nextTicket").hidden = true;
+    retryRequest = null;
     symbol("ready");
   }
 
@@ -281,6 +300,8 @@
     $("resultDetails").hidden = true;
     $("resultDetails").replaceChildren();
     $("nextTicket").hidden = state === "is-busy";
+    $("nextTicketLabel").textContent =
+      state === "is-error" && retryRequest ? "TRY AGAIN" : "SCAN NEXT TICKET";
     symbol(icon);
   }
 
@@ -295,21 +316,27 @@
     $("resultDetails").hidden = false;
   }
 
-  function showResult(data) {
-    const granted = data.result === "ACCESS GRANTED",
-      duplicate = data.result === "ALREADY SCANNED";
-    const message = granted
+  function showResult(data, outcome) {
+    const granted = outcome.kind === "granted" || outcome.kind === "recovered",
+      repeat = outcome.kind === "repeat",
+      duplicate = data.result === "ALREADY SCANNED" && !granted;
+    const message = outcome.kind === "granted"
       ? "Valid Ticket"
-      : duplicate
-        ? "This ticket has already been used."
-        : data.reason === "CANCELLED"
-          ? "This ticket has been cancelled."
-          : "Invalid ticket. Please contact event staff.";
+      : outcome.kind === "recovered"
+        ? "Your earlier attempt reached the server. Admit this guest."
+        : repeat
+          ? "Admitted " + outcome.seconds + (outcome.seconds === 1 ? " second" : " seconds") +
+            " ago on this phone. Same guest: continue. Different person: do not admit."
+          : duplicate
+            ? "This ticket has already been used."
+            : data.reason === "CANCELLED"
+              ? "This ticket has been cancelled."
+              : "Invalid ticket. Please contact event staff.";
     resultLayout(
-      granted ? "is-good" : "is-bad",
-      data.result,
+      granted ? "is-good" : repeat ? "is-warning" : "is-bad",
+      outcome.kind === "recovered" ? "ENTRY CONFIRMED" : repeat ? "JUST ADMITTED" : data.result,
       message,
-      granted ? "WELCOME TO ONE NATION" : "DO NOT ADMIT",
+      granted ? "WELCOME TO ONE NATION" : repeat ? "CHECK THE GUEST" : "DO NOT ADMIT",
       granted ? "good" : "bad",
     );
     if (data.ticket) {
@@ -341,6 +368,10 @@
   async function verify(body, path) {
     if (verifying || !user) return;
     verifying = true;
+    retryRequest = null;
+    const memoryKey = body.code ?? path,
+      gate = $("gate").value,
+      startedAt = performance.now();
     $("verifyButton").disabled = true;
     document
       .querySelectorAll(".simulate-button")
@@ -359,10 +390,25 @@
         throw new Error(
           "You are offline. Reconnect before verifying a ticket.",
         );
-      showResult(await api(path, "POST", { ...body, gate: $("gate").value }));
+      const data = await api(path, "POST", { ...body, gate });
+      if (!data.result) {
+        const failure = new Error(
+          "The server response could not be read. This entry is not confirmed. Tap TRY AGAIN.",
+        );
+        failure.outcomeUnknown = true;
+        throw failure;
+      }
+      showResult(
+        data,
+        scanMemory.classify(memoryKey, data, performance.now(), gate, user.username),
+      );
       $("ticketCode").value = "";
     } catch (error) {
-      showError("VERIFICATION UNAVAILABLE", error.message);
+      if (error.outcomeUnknown) {
+        scanMemory.noteInterrupted(memoryKey, startedAt);
+        retryRequest = { body, path };
+      }
+      if (user) showError("VERIFICATION UNAVAILABLE", error.message);
     } finally {
       verifying = false;
       $("verifyButton").disabled = false;
@@ -522,6 +568,92 @@
     }
   }
 
+  function showLookup(data) {
+    const ticket = data.ticket;
+    lookedUpTicket = ticket;
+    $("lookupDetails").replaceChildren();
+    for (const [label, value] of [
+      ["Ticket No.", ticket.serial],
+      ["Ticket Type", kindNames[ticket.kind] || ticket.kind],
+      ["Status", ticket.status.toUpperCase()],
+      ["First Entry", time(ticket.first_time)],
+      ["First Gate", gateNames[ticket.first_gate] || ticket.first_gate || "—"],
+      ["Checked By", ticket.first_user || "—"],
+    ]) {
+      const term = document.createElement("dt"),
+        description = document.createElement("dd");
+      term.textContent = label;
+      description.textContent = value;
+      $("lookupDetails").append(term, description);
+    }
+    const action = $("lookupAction");
+    action.hidden = ticket.status === "used";
+    action.textContent =
+      ticket.status === "cancelled" ? "REACTIVATE THIS TICKET" : "CANCEL THIS TICKET";
+    $("lookupHistory").replaceChildren();
+    if (!data.scans.length) {
+      const row = document.createElement("tr"),
+        cell = document.createElement("td");
+      cell.colSpan = 4;
+      cell.className = "empty-table";
+      cell.textContent = "No scans recorded for this ticket.";
+      row.append(cell);
+      $("lookupHistory").append(row);
+    }
+    data.scans.forEach((scan) => {
+      const row = document.createElement("tr");
+      [
+        time(scan.time, true),
+        scan.outcome,
+        gateNames[scan.gate] || scan.gate,
+        scan.operator,
+      ].forEach((value) => {
+        const cell = document.createElement("td");
+        cell.textContent = value;
+        row.append(cell);
+      });
+      $("lookupHistory").append(row);
+    });
+    $("lookupResult").hidden = false;
+  }
+
+  async function lookupTicket(serial) {
+    $("lookupButton").disabled = true;
+    $("lookupMessage").textContent = "";
+    try {
+      showLookup(await api("/api/tickets/" + encodeURIComponent(serial)));
+    } catch (error) {
+      lookedUpTicket = null;
+      $("lookupResult").hidden = true;
+      $("lookupMessage").textContent = error.message;
+    } finally {
+      $("lookupButton").disabled = false;
+    }
+  }
+
+  async function changeTicketStatus() {
+    const ticket = lookedUpTicket;
+    if (!ticket) return;
+    $("confirmStatus").disabled = true;
+    try {
+      await api("/api/tickets/" + encodeURIComponent(ticket.serial) + "/status", "POST", {
+        status: ticket.status === "cancelled" ? "unused" : "cancelled",
+        confirmation: ticket.serial,
+      });
+    } catch (error) {
+      $("lookupMessage").textContent = error.message;
+    } finally {
+      $("statusDialog").close();
+      $("confirmStatus").disabled = false;
+    }
+    if (user?.role === "admin") {
+      const message = $("lookupMessage").textContent;
+      await lookupTicket(ticket.serial);
+      if (message) $("lookupMessage").textContent = message;
+      await loadRecords();
+    }
+  }
+
   async function resetData() {
     $("confirmReset").disabled = true;
     try {
@@ -530,6 +662,7 @@
       });
       $("resetDialog").close();
       camera.release();
+      scanMemory.clear();
       ready();
       await loadRecords();
       $("adminMessage").textContent = data.message;
@@ -590,12 +723,37 @@
     verify({ code: $("ticketCode").value.trim() }, "/api/scan");
   };
   $("nextTicket").onclick = () => {
-    if (!verifying) {
-      camera.release();
-      ready();
-      $("scannerCard").scrollIntoView({ block: "start" });
+    if (verifying) return;
+    if (retryRequest) {
+      // Resend directly; the guest does not have to present the ticket again.
+      verify(retryRequest.body, retryRequest.path);
+      return;
     }
+    // A ticket still in view stays latched, so this cannot resubmit it.
+    ready();
+    $("scannerCard").scrollIntoView({ block: "start" });
   };
+  $("lookupForm").onsubmit = (event) => {
+    event.preventDefault();
+    lookupTicket($("lookupSerial").value.trim().toUpperCase());
+  };
+  $("lookupAction").onclick = () => {
+    if (!lookedUpTicket) return;
+    const cancelling = lookedUpTicket.status !== "cancelled";
+    $("statusTitle").textContent =
+      (cancelling ? "Cancel " : "Reactivate ") + lookedUpTicket.serial + "?";
+    $("statusMessage").textContent = cancelling
+      ? "This ticket will be refused at every gate until it is reactivated. The change is recorded in the activity log."
+      : "This ticket will be able to enter again. The change is recorded in the activity log.";
+    $("confirmStatus").textContent = cancelling ? "CANCEL TICKET" : "REACTIVATE TICKET";
+    $("statusDialog").showModal();
+  };
+  $("statusForm").addEventListener("submit", (event) => {
+    if (event.submitter?.value === "confirm") {
+      event.preventDefault();
+      changeTicketStatus();
+    }
+  });
   $("refreshRecords").onclick = loadRecords;
   $("sampleCollection").onchange = loadSamples;
   $("signout").onclick = signout;
@@ -640,14 +798,14 @@
   };
   window.addEventListener("pagehide", () => camera.stop());
   document.addEventListener("visibilitychange", () => {
+    if (document.hidden || !camera.running) return;
     if (
-      !document.hidden &&
-      camera.running &&
       camera.stream
         ?.getVideoTracks()
         .every((track) => track.readyState === "ended")
     )
-      camera.fail();
+      camera.recover();
+    else camera.holdScreen();
   });
   readPreferences();
   api("/api/me")

@@ -275,7 +275,10 @@ input:focus, select:focus { border-color: #ba8a15; }
 .result-card:is(.is-good, .is-bad) h2 { font-size: 40px; }
 .result-card:is(.is-good, .is-bad) p, .result-card:is(.is-good, .is-bad) .result-kicker { color: #fff; }
 .result-card:is(.is-good, .is-bad) .result-symbol { background: #ffffff1a; box-shadow: 0 0 0 9px #ffffff0b; color: #fff; width: 62px; height: 62px; margin-bottom: 20px; }
-.result-card:is(.is-good, .is-bad, .is-busy, .is-error) .idle-dashes { display: none; }
+.result-card.is-warning { background: #8a5400; border: 2px solid #734600; color: #fff; }
+.result-card.is-warning p, .result-card.is-warning .result-kicker { color: #fff; }
+.result-card.is-warning .result-symbol { background: #ffffff1a; box-shadow: 0 0 0 9px #ffffff0b; color: #fff; width: 62px; height: 62px; margin-bottom: 20px; }
+.result-card:is(.is-good, .is-bad, .is-busy, .is-error, .is-warning) .idle-dashes { display: none; }
 .result-card.is-busy .result-symbol { animation: soft-pulse 1s ease-in-out infinite; }
 .result-details { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px 16px; width: 100%; margin: 25px 0 0; border-top: 1px solid #ffffff4d; padding-top: 20px; text-align: left; font-size: 13px; }
 .result-details dt { opacity: .86; }
@@ -343,6 +346,16 @@ input:focus, select:focus { border-color: #ba8a15; }
 .stat-card > span { color: #675f51; font-size: 13px; }
 .stat-card strong { margin: 12px 0 8px; color: #303d2c; font-family: var(--display-font); font-size: 48px; font-weight: 400; line-height: 1.2; }
 .stat-card small { color: #83765f; font-size: 11px; line-height: 1.7; }
+.lookup-card { margin-bottom: 25px; padding: 24px; }
+.lookup-card h2 { font-size: 22px; }
+.lookup-card > p.muted { margin: 6px 0 0; font-size: 12px; }
+.lookup-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 10px 20px; margin: 20px 0 0; font-size: 13px; }
+.lookup-details dt { color: #70644d; font-size: 11px; font-weight: 600; letter-spacing: .6px; text-transform: uppercase; }
+.lookup-details dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.lookup-action { margin: 18px 0; min-height: 48px; font-size: 14px; }
+.lookup-card .table-scroll { margin-top: 18px; }
+.lookup-action + .table-scroll { margin-top: 0; }
+.lookup-card td:nth-child(2) { font-family: inherit; }
 .activity-card { overflow: hidden; }
 .activity-header { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 24px; }
 .activity-header p { margin: 6px 0 0; font-size: 12px; }

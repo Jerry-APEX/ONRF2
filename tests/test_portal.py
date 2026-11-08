@@ -176,3 +176,82 @@ def test_ui_and_qr_protection(module):
         qr = client.get(f'/api/sample/{number}')
         assert qr.status_code == 200 and qr.mimetype == 'image/png'
         assert qr.data.startswith(b'\x89PNG')
+
+
+def test_ticket_lookup_is_admin_only_and_lists_history(module):
+    staff, staff_headers = login(module, 'staff')
+    serial = module.SAMPLES[0][0]
+    assert staff.get(f'/api/tickets/{serial}').status_code == 403
+    assert staff.post(f'/api/tickets/{serial}/status', headers=staff_headers,
+                      json={'status':'cancelled','confirmation':serial}).status_code == 403
+    assert module.app.test_client().get(f'/api/tickets/{serial}').status_code == 401
+    client, headers = login(module)
+    staff.post('/api/scan', headers=staff_headers, json={'code':module.SAMPLES[0][1],'gate':'GATE B'})
+    found = client.get(f'/api/tickets/{serial.lower()}').json
+    assert found['ticket']['status'] == 'used' and found['ticket']['first_gate'] == 'GATE B'
+    assert [scan['outcome'] for scan in found['scans']] == ['ACCESS GRANTED']
+    assert 'code_hash' not in found['ticket']
+    assert client.get('/api/tickets/NOT-A-TICKET').status_code == 404
+
+
+def test_cancel_and_reactivate_change_admission_and_are_audited(module):
+    client, headers = login(module)
+    serial, token = module.SAMPLES[0][0], module.SAMPLES[0][1]
+    change = lambda status, confirmation=serial: client.post(
+        f'/api/tickets/{serial}/status', headers=headers, json={'status':status,'confirmation':confirmation})
+    assert change('cancelled', 'WRONG').status_code == 400
+    assert change('used').status_code == 400
+    assert client.post(f'/api/tickets/{serial}/status', json={'status':'cancelled','confirmation':serial}).status_code == 403
+    assert change('cancelled').json['ticket']['status'] == 'cancelled'
+    assert change('cancelled').status_code == 409
+    denied = client.post('/api/scan', headers=headers, json={'code':token,'gate':'GATE A'}).json
+    assert denied['result'] == 'ACCESS DENIED' and denied['reason'] == 'CANCELLED'
+    assert change('unused').json['ticket']['status'] == 'unused'
+    assert client.post('/api/scan', headers=headers, json={'code':token,'gate':'GATE A'}).json['result'] == 'ACCESS GRANTED'
+    outcomes = [scan['outcome'] for scan in client.get(f'/api/tickets/{serial}').json['scans']]
+    assert outcomes == ['ACCESS GRANTED','TICKET REACTIVATED','ACCESS DENIED','TICKET CANCELLED']
+    assert client.get('/api/summary').json['stats']['rejected'] == 1
+
+
+def test_a_used_ticket_keeps_its_first_entry(module):
+    client, headers = login(module)
+    serial, token = module.SAMPLES[0][0], module.SAMPLES[0][1]
+    first = client.post('/api/scan', headers=headers, json={'code':token,'gate':'GATE A'}).json
+    for status in ('cancelled', 'unused'):
+        response = client.post(f'/api/tickets/{serial}/status', headers=headers, json={'status':status,'confirmation':serial})
+        assert response.status_code == 409
+    assert client.get(f'/api/tickets/{serial}').json['ticket'] == first['ticket']
+
+
+def test_racing_cancel_and_scan_have_one_consistent_outcome(module):
+    for sample in (0, 1, 2, 3):
+        serial, token = module.SAMPLES[sample][0], module.SAMPLES[sample][1]
+        client, headers = login(module)
+        scanner, scan_headers = login(module, 'staff')
+        barrier = threading.Barrier(2)
+        def cancel():
+            barrier.wait(timeout=20)
+            return client.post(f'/api/tickets/{serial}/status', headers=headers,
+                               json={'status':'cancelled','confirmation':serial}).status_code
+        def scan():
+            barrier.wait(timeout=20)
+            return scanner.post('/api/scan', headers=scan_headers, json={'code':token,'gate':'GATE A'}).json['result']
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            cancelling, scanning = pool.submit(cancel), pool.submit(scan)
+            cancelled, scanned = cancelling.result(), scanning.result()
+        status = client.get(f'/api/tickets/{serial}').json['ticket']['status']
+        assert (cancelled, scanned, status) in [(200, 'ACCESS DENIED', 'cancelled'), (409, 'ACCESS GRANTED', 'used')]
+
+
+def test_backup_with_ticket_status_changes_still_validates(module):
+    import ops_backup
+    client, headers = login(module)
+    serial, token = module.SAMPLES[0][0], module.SAMPLES[0][1]
+    for status in ('cancelled', 'unused'):
+        client.post(f'/api/tickets/{serial}/status', headers=headers, json={'status':status,'confirmation':serial})
+    client.post('/api/scan', headers=headers, json={'code':token,'gate':'GATE A'})
+    backup = json.loads(client.get('/api/backup').data)
+    assert len(ops_backup.validate_snapshot(backup, 'test')['scans']) == 3
+    backup['scans'][0]['serial'] = None
+    with pytest.raises(ops_backup.BackupError):
+        ops_backup.validate_snapshot(backup, 'test')

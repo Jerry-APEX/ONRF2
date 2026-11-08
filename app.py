@@ -430,7 +430,7 @@ def verify_token(token, gate):
         return jsonify(ok=True, mode=APP_MODE, result=result, reason=reason, ticket=ticket, checked_at=stamp, gate=gate)
     except Exception as exc:
         app.logger.error("Verification database failure (%s)", type(exc).__name__)
-        return error("Verification unavailable. Check recent records before retrying.", 503)
+        return error("Verification unavailable. This entry is not confirmed. Tap TRY AGAIN.", 503)
 
 
 @app.post("/api/scan")
@@ -532,7 +532,8 @@ def summary():
                             "COALESCE(SUM(CASE WHEN status='used' THEN 1 ELSE 0 END),0) AS checked_in, "
                             f"COALESCE(SUM(CASE WHEN status='unused' THEN 1 ELSE 0 END),0) AS unused FROM {TICKETS}").fetchone()
         logs = db.execute(f"SELECT s.*,t.kind FROM {SCANS} s LEFT JOIN {TICKETS} t ON s.serial=t.serial ORDER BY s.id DESC LIMIT 100").fetchall()
-        rejected = db.execute(f"SELECT COUNT(*) AS n FROM {SCANS} WHERE outcome != 'ACCESS GRANTED'").fetchone()["n"]
+        rejected = db.execute(
+            f"SELECT COUNT(*) AS n FROM {SCANS} WHERE outcome IN ('ALREADY SCANNED','ACCESS DENIED')").fetchone()["n"]
     catalog = {"samples":len(SAMPLES) + len(TEST20_SAMPLES),
                "initially_used":sum(t[3] == "used" for t in [*SAMPLES[:6], *TEST20_TICKETS])}
     if APP_MODE == "production":
@@ -544,6 +545,63 @@ def summary():
                    stats={"total":totals["total"], "checked_in":totals["checked_in"],
                           "unused":totals["unused"], "rejected":rejected}, catalog=catalog,
                    storage="postgresql" if DATABASE_URL else "sqlite", updated_at=utc())
+
+
+TICKET_COLUMNS = "serial,kind,status,first_time,first_gate,first_user"
+# Requested status -> (required current status, audit outcome). A used ticket has
+# neither transition: its first entry stays permanent, as restore validation requires.
+STATUS_CHANGES = {"cancelled": ("unused", "TICKET CANCELLED"), "unused": ("cancelled", "TICKET REACTIVATED")}
+
+
+@app.get("/api/tickets/<serial>")
+def ticket_lookup(serial):
+    denied = user_required(admin=True)
+    if denied:
+        return denied
+    wanted = serial.strip().upper()
+    with connect() as db:
+        db.read_snapshot()
+        row = db.execute(f"SELECT {TICKET_COLUMNS} FROM {TICKETS} WHERE serial=?", (wanted,)).fetchone()
+        scans = [] if row is None else db.execute(
+            f"SELECT time,outcome,gate,operator FROM {SCANS} WHERE serial=? ORDER BY id DESC LIMIT 200", (wanted,)).fetchall()
+    if row is None:
+        return error("No ticket has this number.", 404)
+    return jsonify(ok=True, ticket=public_ticket(row), scans=[dict(scan) for scan in scans])
+
+
+@app.post("/api/tickets/<serial>/status")
+def ticket_status(serial):
+    denied = user_required(admin=True, write=True)
+    if denied:
+        return denied
+    wanted = serial.strip().upper()
+    values = payload()
+    change = STATUS_CHANGES.get(values.get("status")) if isinstance(values.get("status"), str) else None
+    if change is None:
+        return error("Choose a valid ticket status.")
+    if values.get("confirmation") != wanted:
+        return error("Confirm the ticket number first.")
+    required, outcome = change
+    with connect() as db:
+        db.begin_write()
+        if DATABASE_URL:
+            db.execute("SELECT pg_advisory_xact_lock_shared(?)", (ADVISORY_LOCK,))
+        if not catalog_ready(db):
+            raise RuntimeError("Production catalog is not ready")
+        # The same conditional UPDATE as check-in: a racing scan and cancellation
+        # serialize on the row, and exactly one of them takes effect.
+        row = db.execute(f"UPDATE {TICKETS} SET status=? WHERE serial=? AND status=? RETURNING {TICKET_COLUMNS}",
+                         (values["status"], wanted, required)).fetchone()
+        if row is None:
+            current = db.execute(f"SELECT status FROM {TICKETS} WHERE serial=?", (wanted,)).fetchone()
+            if current is None:
+                return error("No ticket has this number.", 404)
+            if current["status"] == "used":
+                return error("This ticket has already entered. Its entry record cannot be changed.", 409)
+            return error("This ticket is already " + current["status"] + ".", 409)
+        db.execute(f"INSERT INTO {SCANS} (time,serial,outcome,gate,operator) VALUES (?,?,?,?,?)",
+                   (utc(), wanted, outcome, "ADMIN", session["username"]))
+    return jsonify(ok=True, ticket=public_ticket(row))
 
 
 @app.post("/api/reset")

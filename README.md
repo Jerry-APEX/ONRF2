@@ -80,6 +80,16 @@ Configure `SESSION_SECRET`, `ADMIN_PASSWORD` and `STAFF_PASSWORD` in the local e
 
 Camera images are decoded locally using native `BarcodeDetector` where available and self-hosted jsQR as the fallback. Rear-camera permission is requested only after a user gesture. Recognition waits for two distinct video frames, blocks overlapping requests, ignores frozen frames and latches a stationary QR. Camera access can still be affected by browser settings, another application using the camera, or the operating system. Failure always leaves manual entry available.
 
+## Gate behaviour and ticket management
+
+The server alone decides admission. These client behaviours only change what the operator sees:
+
+- **Interrupted requests.** A lost response leaves the outcome unknown, so the result card offers **TRY AGAIN**, which resends the same code. If the retry finds an entry at the same gate and account, made after the interrupted attempt began, it shows **ENTRY CONFIRMED** rather than a false duplicate. Both times compared are server times.
+- **Rescans.** A ticket this phone admitted within the last 30 seconds shows an amber **JUST ADMITTED** warning. Anything older, or admitted elsewhere, stays a red **ALREADY SCANNED**. Because accounts are shared, another phone on the same gate and account cannot be told apart.
+- **Camera.** Only a centred code large enough to be the presented ticket is read; every submitted code stays latched until it has been out of view for 2.2 seconds. The screen stays awake where the browser supports it, and a frozen video stream restarts once before showing a camera error.
+
+Administrators can **Find a ticket** by its printed number to see its status and every scan, and can cancel an unused ticket or reactivate a cancelled one. Both changes need the exact ticket number, and are recorded in the audit log with gate `ADMIN`. A used ticket cannot be changed, so its first entry stays permanent.
+
 ## Backups and live-readiness
 
 Administrators can download **EXPORT CHECK-IN BACKUP** in production or **EXPORT TEST BACKUP** in test mode. Each is a consistent snapshot of that mode's hashed ticket mappings and audit records, without raw QR values or passwords. The offline [backup/restore CLI](docs/backup-restore.md) previews restoration and refuses to overwrite differing existing history. Store backups outside the service and test restoration into an empty PostgreSQL database; a browser export does not configure managed backups.

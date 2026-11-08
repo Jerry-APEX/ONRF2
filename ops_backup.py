@@ -15,7 +15,8 @@ TICKET_FIELDS = ("serial", "code_hash", "kind", "status", "first_time", "first_g
 PRODUCTION_FIELDS = TICKET_FIELDS + ("access_area", "print_order")
 SCAN_FIELDS = ("id", "time", "serial", "outcome", "gate", "operator")
 CATALOG_FIELDS = {"schema_version", "catalog_sha256", "source_sha256", "source_filename"}
-OUTCOMES = {"ACCESS GRANTED", "ALREADY SCANNED", "ACCESS DENIED"}
+ADMIN_OUTCOMES = {"TICKET CANCELLED", "TICKET REACTIVATED"}
+OUTCOMES = {"ACCESS GRANTED", "ALREADY SCANNED", "ACCESS DENIED"} | ADMIN_OUTCOMES
 PRODUCTION_KINDS = {"WHITE": "W", "MAIN": "M", "VIP_CREATIVITY": "VC", "VIP_CULTURE": "VL"}
 TEST_KINDS = {"WHITE", "MAIN", "VIP CREATIVITY", "VIP CULTURE"}
 DEFAULT_PATHS = {"/tmp/onrf2_test.sqlite", "/tmp/onrf2_production.sqlite"}
@@ -196,6 +197,8 @@ def validate_snapshot(document, mode):
         serial = row["serial"]
         if serial is not None and (not isinstance(serial, str) or serial not in tickets):
             raise BackupError("Scan references an unknown ticket.")
+        if row["outcome"] in ADMIN_OUTCOMES and serial is None:
+            raise BackupError("A ticket status change must reference a ticket.")
         if row["outcome"] in ("ACCESS GRANTED", "ALREADY SCANNED"):
             ticket = tickets.get(serial)
             if ticket is None or ticket["status"] != "used" or scanned < _timestamp(ticket["first_time"], "first entry time"):

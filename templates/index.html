@@ -289,7 +289,8 @@
                   type="button"
                   hidden
                 >
-                  SCAN NEXT TICKET <span aria-hidden="true">→</span>
+                  <span id="nextTicketLabel">SCAN NEXT TICKET</span>
+                  <span aria-hidden="true">→</span>
                 </button>
                 <span class="idle-dashes" aria-hidden="true"
                   >— &nbsp; — &nbsp; —</span
@@ -384,6 +385,48 @@
             <div class="stat-card red">
               <span>Rejected Scans</span><strong id="statRejected">—</strong
               ><small>Duplicates, invalid &amp; cancelled</small>
+            </div>
+          </div>
+          <div class="card lookup-card">
+            <h2>Find a ticket</h2>
+            <p class="muted">
+              Enter the ticket number printed on the ticket to see its status and every scan.
+            </p>
+            <form id="lookupForm" class="scan-form">
+              <label for="lookupSerial" class="visually-hidden">Ticket number</label
+              ><input
+                id="lookupSerial"
+                autocomplete="off"
+                autocapitalize="characters"
+                spellcheck="false"
+                placeholder="Ticket number"
+                maxlength="64"
+                required
+              /><button class="button secondary" id="lookupButton" type="submit">
+                FIND TICKET
+              </button>
+            </form>
+            <p class="form-message" id="lookupMessage" role="status"></p>
+            <div id="lookupResult" hidden>
+              <dl class="lookup-details" id="lookupDetails"></dl>
+              <button
+                class="button danger-outline lookup-action"
+                id="lookupAction"
+                type="button"
+              ></button>
+              <div class="table-scroll" tabindex="0" role="region" aria-label="Scans for this ticket">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Result</th>
+                      <th>Gate</th>
+                      <th>Operator</th>
+                    </tr>
+                  </thead>
+                  <tbody id="lookupHistory"></tbody>
+                </table>
+              </div>
             </div>
           </div>
           <div class="card activity-card">
@@ -488,6 +531,16 @@
           ><button class="button burgundy" id="confirmReset" value="reset">
             RESET TEST DATA
           </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="statusDialog" aria-labelledby="statusTitle">
+      <form method="dialog" id="statusForm">
+        <h2 id="statusTitle"></h2>
+        <p id="statusMessage"></p>
+        <div class="dialog-actions">
+          <button class="button secondary" value="cancel">GO BACK</button
+          ><button class="button burgundy" id="confirmStatus" value="confirm"></button>
         </div>
       </form>
     </dialog>

@@ -90,3 +90,9 @@ an isolated restored database. Physical mobile camera verification cannot be
 replaced by local automated tests. Test codes must be rejected by production;
 production codes must be rejected by the test deployment. Never scan a real
 attendee's ticket as an acceptance fixture.
+
+To prove the production path without consuming admission, set aside an unsold
+ticket. An administrator finds and cancels it first, the gate phone scans it and
+must show `ACCESS DENIED` with "This ticket has been cancelled", and the
+administrator then reactivates it. It must return to `UNUSED`, with all three
+events in its history. Cancel before scanning: an entry cannot be undone.
