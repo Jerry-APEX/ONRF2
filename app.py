@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -114,12 +115,19 @@ ORIGINAL_TITLES = {
     "WHITE": "White Ticket", "MAIN": "Main Ticket", "VIP CREATIVITY": "Creativity Lounge",
     "VIP CULTURE": "Culture Lounge", "INVALID": "Invalid QR Code", "MAIN STUB": "Main Ticket Stub",
 }
-GATE_LABELS = {"GATE A": "Gate A", "GATE B": "Gate B", "CC GATE": "CC Gate"}
+GATE_LABELS = {"GATE A": "GATE A", "GATE B": "GATE B", "VIP GATE": "VIP GATE"}
 GATES = tuple(GATE_LABELS)
+GATE_ACCOUNTS = {"gate_a": ("GATE A", "GATE_A_PASSWORD"),
+                 "gate_b": ("GATE B", "GATE_B_PASSWORD"),
+                 "vip_gate": ("VIP GATE", "VIP_GATE_PASSWORD")}
+GATE_POLICY = os.environ.get("GATE_POLICY", "all")
+if GATE_POLICY not in ("all", "general_and_vip", "split"):
+    raise RuntimeError("Invalid GATE_POLICY")
 TABLE_PREFIX = "onrf2_production" if APP_MODE == "production" else "onrf2_test"
 TICKETS = TABLE_PREFIX + "_tickets"
 SCANS = TABLE_PREFIX + "_scans"
 ATTEMPTS = TABLE_PREFIX + "_login_attempts"
+REQUESTS = TABLE_PREFIX + "_scan_requests"
 CATALOG_TABLE = "onrf2_production_catalog"
 ADVISORY_LOCK = 7420903 if APP_MODE == "production" else 7420902
 
@@ -237,6 +245,10 @@ def init_db():
         db.execute(f"CREATE INDEX IF NOT EXISTS {TABLE_PREFIX}_scans_time ON {SCANS}(id DESC)")
         db.execute(f"""CREATE TABLE IF NOT EXISTS {ATTEMPTS} (
             bucket TEXT PRIMARY KEY, attempts INTEGER NOT NULL, started DOUBLE PRECISION NOT NULL)""")
+        # Additive retry ledger; never changes ticket/serial/hash mappings.
+        db.execute(f"""CREATE TABLE IF NOT EXISTS {TABLE_PREFIX}_scan_requests (
+            request_id TEXT PRIMARY KEY, code_hash TEXT NOT NULL, gate TEXT NOT NULL,
+            operator TEXT NOT NULL, response_json TEXT NOT NULL)""")
         if APP_MODE == "production":
             db.execute(f"CREATE TABLE IF NOT EXISTS {CATALOG_TABLE} (key TEXT PRIMARY KEY,value TEXT NOT NULL)")
             install_catalog(db, TICKETS, CATALOG_TABLE, PRODUCTION_CATALOG, scans_table=SCANS)
@@ -327,7 +339,7 @@ def health():
             db.execute(f"SELECT serial FROM {TICKETS} LIMIT 1")
             if not catalog_ready(db):
                 raise RuntimeError("Incomplete production catalog")
-        return jsonify(status="ok", demo=APP_MODE == "test", mode=APP_MODE, version="3.0.0",
+        return jsonify(status="ok", demo=APP_MODE == "test", mode=APP_MODE, version="3.1.0",
                        storage="postgresql" if DATABASE_URL else "sqlite",
                        revision=os.environ.get("RENDER_GIT_COMMIT", "local")[:12])
     except Exception:
@@ -352,8 +364,9 @@ def login():
         previous = db.execute(f"SELECT attempts FROM {ATTEMPTS} WHERE bucket=?", (bucket,)).fetchone()
         if previous and previous["attempts"] >= 12:
             return error("Too many attempts. Try again in five minutes.", 429)
-        role = name if name in ("admin", "staff") else None
-        expected = os.environ.get("ADMIN_PASSWORD" if role == "admin" else "STAFF_PASSWORD", "")
+        role = name if name in ("admin", "staff") else "staff" if name in GATE_ACCOUNTS else None
+        password_key = GATE_ACCOUNTS[name][1] if name in GATE_ACCOUNTS else "ADMIN_PASSWORD" if role == "admin" else "STAFF_PASSWORD"
+        expected = os.environ.get(password_key, "")
         if not role or len(expected) < 12 or not hmac.compare_digest(password.encode(), expected.encode()):
             db.execute(f"INSERT INTO {ATTEMPTS} (bucket,attempts,started) VALUES (?,1,?) "
                        f"ON CONFLICT(bucket) DO UPDATE SET attempts={ATTEMPTS}.attempts+1", (bucket, now))
@@ -362,7 +375,9 @@ def login():
     session.clear()
     session.update(role=role, username=name, csrf=os.urandom(24).hex(), mode=APP_MODE)
     session.permanent = True
-    return jsonify(ok=True, role=role, username=name, csrf=session["csrf"], demo=APP_MODE == "test", mode=APP_MODE, gates=GATES)
+    return jsonify(ok=True, role=role, username=name, csrf=session["csrf"], demo=APP_MODE == "test", mode=APP_MODE,
+                   gates=GATES, gate_policy=GATE_POLICY,
+                   assigned_gate=GATE_ACCOUNTS[name][0] if name in GATE_ACCOUNTS else None)
 
 
 @app.get("/api/me")
@@ -371,7 +386,9 @@ def me():
     if denied:
         return denied
     return jsonify(ok=True, role=session["role"], username=session["username"],
-                   csrf=session["csrf"], demo=APP_MODE == "test", mode=APP_MODE, gates=GATES)
+                   csrf=session["csrf"], demo=APP_MODE == "test", mode=APP_MODE, gates=GATES,
+                   gate_policy=GATE_POLICY,
+                   assigned_gate=GATE_ACCOUNTS[session["username"]][0] if session["username"] in GATE_ACCOUNTS else None)
 
 
 @app.post("/api/logout")
@@ -383,11 +400,35 @@ def logout():
     return jsonify(ok=True)
 
 
-def verify_token(token, gate):
+def gate_accepts(kind, gate):
+    kind = kind.replace(" ", "_")
+    if GATE_POLICY == "all":
+        return True
+    if gate == "VIP GATE":
+        return kind in ("VIP_CREATIVITY", "VIP_CULTURE")
+    if GATE_POLICY == "split":
+        return kind == ("WHITE" if gate == "GATE A" else "MAIN")
+    return kind in ("WHITE", "MAIN")
+
+
+def verify_token(token, gate, request_id=None):
     if not isinstance(token, str) or not token.strip() or len(token) > 256:
         return error("Enter a ticket code of up to 256 characters.")
+    # Old open browser tabs can keep posting CC GATE during the transition.
+    gate = "VIP GATE" if gate == "CC GATE" else gate
     if gate not in GATES:
         return error("Choose a check-in gate.")
+    assigned = GATE_ACCOUNTS.get(session["username"])
+    if assigned and assigned[0] != gate:
+        return error("This account is assigned to " + assigned[0] + ".", 403)
+    if assigned and request_id is None:
+        return error("Refresh this page before scanning with a gate account.")
+    if request_id is not None:
+        try:
+            if not isinstance(request_id, str) or str(uuid.UUID(request_id)) != request_id:
+                raise ValueError()
+        except ValueError:
+            return error("Invalid scan request ID.")
     digest = hashed(canonical_token(token.strip()))
     stamp = utc()
     try:
@@ -397,14 +438,28 @@ def verify_token(token, gate):
                 db.execute("SELECT pg_advisory_xact_lock_shared(?)", (ADVISORY_LOCK,))
             if not catalog_ready(db):
                 raise RuntimeError("Production catalog is not ready")
+            request_table = TABLE_PREFIX + "_scan_requests"
+            if request_id:
+                if DATABASE_URL:
+                    lock = int.from_bytes(hashlib.sha256((TABLE_PREFIX + request_id).encode()).digest()[:8], "big", signed=True)
+                    db.execute("SELECT pg_advisory_xact_lock(?)", (lock,))
+                saved = db.execute(f"SELECT * FROM {request_table} WHERE request_id=?", (request_id,)).fetchone()
+                if saved:
+                    if saved["code_hash"] != digest or saved["gate"] != gate or saved["operator"] != session["username"]:
+                        return error("Scan request ID conflicts with an earlier request.", 409)
+                    cached = json.loads(saved["response_json"])
+                    cached["replayed"] = True
+                    return jsonify(cached)
+            existing = db.execute(f"SELECT kind FROM {TICKETS} WHERE code_hash=?", (digest,)).fetchone()
+            wrong_gate = existing and not gate_accepts(existing["kind"], gate)
             # The conditional UPDATE is the arbiter, never a client-side pre-check.
             # PostgreSQL rechecks the condition after a concurrent row lock;
             # SQLite serializes writers with BEGIN IMMEDIATE.
             row = db.execute(
                 f"UPDATE {TICKETS} SET status='used',first_time=?,first_gate=?,first_user=? "
-                "WHERE code_hash=? AND status='unused' "
+                "WHERE code_hash=? AND status='unused' AND ? "
                 "RETURNING serial,kind,status,first_time,first_gate,first_user",
-                (stamp, gate, session["username"], digest),
+                (stamp, gate, session["username"], digest, not bool(wrong_gate)),
             ).fetchone()
             if row:
                 result, reason = "ACCESS GRANTED", "VALID FIRST ENTRY"
@@ -417,6 +472,8 @@ def verify_token(token, gate):
                     result, reason = "ALREADY SCANNED", "ALREADY USED"
                 elif row and row["status"] == "cancelled":
                     result, reason = "ACCESS DENIED", "CANCELLED"
+                elif wrong_gate:
+                    result, reason = "ACCESS DENIED", "WRONG GATE"
                 elif row:
                     raise RuntimeError("Unexpected ticket state after conditional check-in")
                 else:
@@ -427,7 +484,12 @@ def verify_token(token, gate):
             db.execute(f"INSERT INTO {SCANS} (time,serial,outcome,gate,operator) VALUES (?,?,?,?,?)",
                        (stamp, row["serial"] if row else None, result, gate, session["username"]))
             ticket = public_ticket(row)
-        return jsonify(ok=True, mode=APP_MODE, result=result, reason=reason, ticket=ticket, checked_at=stamp, gate=gate)
+            response = dict(ok=True, mode=APP_MODE, result=result, reason=reason, ticket=ticket,
+                            checked_at=stamp, gate=gate, request_id=request_id, replayed=False)
+            if request_id:
+                db.execute(f"INSERT INTO {request_table} (request_id,code_hash,gate,operator,response_json) VALUES (?,?,?,?,?)",
+                           (request_id, digest, gate, session["username"], json.dumps(response)))
+        return jsonify(response)
     except Exception as exc:
         app.logger.error("Verification database failure (%s)", type(exc).__name__)
         return error("Verification unavailable. This entry is not confirmed. Tap TRY AGAIN.", 503)
@@ -439,7 +501,7 @@ def scan():
     if denied:
         return denied
     values = payload()
-    return verify_token(values.get("code", ""), values.get("gate", GATES[0]))
+    return verify_token(values.get("code", ""), values.get("gate", GATES[0]), values.get("request_id"))
 
 
 @app.get("/api/samples")
@@ -482,7 +544,7 @@ def simulate(number):
         return denied
     if not 1 <= number <= len(SAMPLES):
         return error("Sample not found.", 404)
-    return verify_token(SAMPLES[number - 1][1], payload().get("gate", GATES[0]))
+    return verify_token(SAMPLES[number - 1][1], payload().get("gate", GATES[0]), payload().get("request_id"))
 
 
 @app.get("/api/collections/alphanumeric-20/samples")
@@ -516,7 +578,7 @@ def test20_simulate(number):
         return denied
     if not 1 <= number <= len(TEST20_SAMPLES):
         return error("Sample not found.", 404)
-    return verify_token(TEST20_SAMPLES[number - 1]["token"], payload().get("gate", GATES[0]))
+    return verify_token(TEST20_SAMPLES[number - 1]["token"], payload().get("gate", GATES[0]), payload().get("request_id"))
 
 
 @app.get("/api/summary")
@@ -617,6 +679,7 @@ def reset():
             db.execute("SELECT pg_advisory_xact_lock(?)", (ADVISORY_LOCK,))
             db.execute(f"LOCK TABLE {TICKETS}, {SCANS} IN EXCLUSIVE MODE")
         db.execute(f"DELETE FROM {SCANS}")
+        db.execute(f"DELETE FROM {TABLE_PREFIX}_scan_requests")
         db.execute(f"DELETE FROM {TICKETS}")
         seed_data(db)
     return jsonify(ok=True, message="Test tickets and scan records have been reset.")

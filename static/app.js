@@ -25,6 +25,7 @@
   const gateNames = Object.fromEntries(
     [...$("gate").options].map((option) => [option.value, option.textContent]),
   );
+  gateNames["CC GATE"] = "CC Gate (previous name)";
   const initialStatuses = {
     unused: "INITIALLY VALID",
     used: "INITIALLY USED",
@@ -183,6 +184,10 @@
     csrf = data.csrf;
     appMode = data.mode || document.body.dataset.mode || "test";
     user = { role: data.role, username: data.username };
+    for (const option of $("gate").options)
+      option.disabled = Boolean(data.assigned_gate) && option.value !== data.assigned_gate;
+    $("gate").disabled = Boolean(data.assigned_gate);
+    if (data.assigned_gate) $("gate").value = data.assigned_gate;
     $("password").value = "";
     $("loginMessage").textContent = "";
     $("loginPage").hidden = true;
@@ -203,6 +208,8 @@
     camera.stop();
     csrf = "";
     user = null;
+    $("gate").disabled = false;
+    for (const option of $("gate").options) option.disabled = false;
     cardsLoaded = "";
     retryRequest = null;
     lookedUpTicket = null;
@@ -331,7 +338,9 @@
             ? "This ticket has already been used."
             : data.reason === "CANCELLED"
               ? "This ticket has been cancelled."
-              : "Invalid ticket. Please contact event staff.";
+          : data.reason === "WRONG GATE"
+            ? "This ticket belongs at another gate. Please ask event staff for directions."
+            : "Invalid ticket. Please contact event staff.";
     resultLayout(
       granted ? "is-good" : repeat ? "is-warning" : "is-bad",
       outcome.kind === "recovered" ? "ENTRY CONFIRMED" : repeat ? "JUST ADMITTED" : data.result,
@@ -365,13 +374,23 @@
     resultLayout("is-error", title, message, "NO ENTRY CONFIRMED", "bad");
   }
 
+  function scanRequestId() {
+    if (crypto.randomUUID) return crypto.randomUUID();
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    const hex = [...bytes].map((value) => value.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
+  }
+
   async function verify(body, path) {
     if (verifying || !user) return;
     verifying = true;
     retryRequest = null;
     const memoryKey = body.code ?? path,
-      gate = $("gate").value,
+      gate = body.gate || $("gate").value,
       startedAt = performance.now();
+    body = { ...body, gate, request_id: body.request_id || scanRequestId() };
     $("verifyButton").disabled = true;
     document
       .querySelectorAll(".simulate-button")
@@ -391,6 +410,8 @@
           "You are offline. Reconnect before verifying a ticket.",
         );
       const data = await api(path, "POST", { ...body, gate });
+      if (data.replayed && data.request_id !== body.request_id)
+        throw new Error("The retry confirmation did not match this request. Ask the supervisor to check.");
       if (!data.result) {
         const failure = new Error(
           "The server response could not be read. This entry is not confirmed. Tap TRY AGAIN.",

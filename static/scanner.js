@@ -12,7 +12,6 @@
   const RECOVERY_COOLDOWN_MS = 60000;
   const RECOVERY_WINDOW_MS = 120000;
   const REPEAT_WINDOW_MS = 30000;
-  const CLOCK_SLACK_SECONDS = 2;
 
   /* Accept a code only if it is centred and large enough to be the ticket being presented. */
   function qualifies(corners, centerX, centerY, side) {
@@ -35,9 +34,8 @@
 
   /*
    * Tells apart outcomes the server reports identically as ALREADY SCANNED:
-   * this phone's own earlier request versus a ticket used elsewhere. The times
-   * compared are both server times, so a wrong phone clock cannot affect this.
-   * It only changes the wording shown; the server remains the sole authority.
+   * Recovery requires a server replay of the exact successful request.
+   * A shared account and gate do not establish which phone made an entry.
    */
   class ScanMemory {
     constructor() {
@@ -65,24 +63,17 @@
 
     classify(code, data, now, gate, operator) {
       this.prune(now);
-      const pending = this.interrupted.get(code);
       this.interrupted.delete(code);
       const ticket = data.ticket;
       if (data.result === "ACCESS GRANTED") {
         this.grants.set(code, { at: now, firstTime: ticket?.first_time });
-        return { kind: "granted" };
+        return { kind: data.replayed === true ? "recovered" : "granted" };
       }
       if (data.result !== "ALREADY SCANNED" || !ticket) return { kind: "other" };
       const sameStation = ticket.first_gate === gate && ticket.first_user === operator;
-      const age = (Date.parse(data.checked_at) - Date.parse(ticket.first_time)) / 1000;
-      if (
-        sameStation &&
-        pending !== undefined &&
-        age <= (now - pending) / 1000 + CLOCK_SLACK_SECONDS
-      ) {
-        this.grants.set(code, { at: now, firstTime: ticket.first_time });
-        return { kind: "recovered" };
-      }
+      // ALREADY SCANNED is never converted into a green confirmation using
+      // account/gate/time heuristics. Only the server's exact request replay
+      // can recover an interrupted successful check-in.
       const grant = this.grants.get(code);
       if (sameStation && grant && grant.firstTime === ticket.first_time) {
         return { kind: "repeat", seconds: Math.max(0, Math.round((now - grant.at) / 1000)) };

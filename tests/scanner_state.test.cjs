@@ -147,11 +147,18 @@ const entry = (firstTime, checkedAt, gate = "GATE A", user = "staff") => ({
 const T0 = "2026-12-01T10:00:00+00:00";
 const after = (seconds) => new Date(Date.parse(T0) + seconds * 1000).toISOString();
 
-test("A retry after a lost response is recognised as this phone's own entry", () => {
+test("A retry needs the server's exact successful request replay", () => {
   const memory = new (setup().window.ScanMemory)();
   memory.noteInterrupted("code", 1000);
-  const outcome = memory.classify("code", entry(T0, after(20)), 21000, "GATE A", "staff");
+  const response = { ...entry(T0, after(20)), result: "ACCESS GRANTED", replayed: true };
+  const outcome = memory.classify("code", response, 21000, "GATE A", "staff");
   assert.equal(outcome.kind, "recovered");
+});
+
+test("Another phone at the same gate and account never produces a recovered green result", () => {
+  const memory = new (setup().window.ScanMemory)();
+  memory.noteInterrupted("code", 1000);
+  assert.equal(memory.classify("code", entry(T0, after(1)), 2000, "GATE A", "staff").kind, "duplicate");
 });
 
 test("A retry stays a duplicate if the entry predates the interrupted attempt", () => {

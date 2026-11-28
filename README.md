@@ -4,9 +4,9 @@ English ticket verification portal for mobile phones, tablets and desktop gate o
 
 Existing Render service: <https://onrf2-online-ticket-test.onrender.com>
 
-**Version 3.0.0:** the production-capable release uses the latest 13,000-ticket factory workbook and the festival website's Anton/Inter typography, gold/charcoal identity and non-animal palm artwork. The scanning workspace stays light and readable outdoors. Desktop camera and result panels sit side by side; tablet and phone layouts use a single column.
+**Version 3.1.0:** the production-capable release uses the latest 13,000-ticket factory workbook and the festival website's Anton/Inter typography, gold/charcoal identity and non-animal palm artwork. The scanning workspace stays light and readable outdoors. Desktop camera and result panels sit side by side; tablet and phone layouts use a single column.
 
-**Activation:** `/health` is the authoritative deployed mode and storage check. Production cannot start without persistent PostgreSQL and the authenticated, pinned registry. Until the owner connects the formal database and its backups, the public service remains in test mode. The existing free test database expires on 14 November 2026. Existing login credentials are preserved; do not post connection URLs or passwords in GitHub or chat.
+**Deployment status:** `/health` is the authoritative deployed mode, storage and revision check. The pre-release audit observed the existing service in production/PostgreSQL on paid compute, so the historical free-database expiry no longer describes this instance. This source release adds gate-bound staff accounts and exact-request retry recovery; its live activation must be verified separately. Preserve existing login secrets and never post passwords or connection URLs in GitHub or chat. See [gate accounts and allocation](docs/gate-accounts-release.md).
 
 ## Experience
 
@@ -84,7 +84,7 @@ Camera images are decoded locally using native `BarcodeDetector` where available
 
 The server alone decides admission. These client behaviours only change what the operator sees:
 
-- **Interrupted requests.** A lost response leaves the outcome unknown, so the result card offers **TRY AGAIN**, which resends the same code. If the retry finds an entry at the same gate and account, made after the interrupted attempt began, it shows **ENTRY CONFIRMED** rather than a false duplicate. Both times compared are server times.
+- **Interrupted requests.** TRY AGAIN resends the same unique request ID, code and gate. Only a server replay of that exact successful request shows **ENTRY CONFIRMED**; matching account/gate/time is insufficient. Another device or fresh scan request remains a duplicate.
 - **Rescans.** A ticket this phone admitted within the last 30 seconds shows an amber **JUST ADMITTED** warning. Anything older, or admitted elsewhere, stays a red **ALREADY SCANNED**. Because accounts are shared, another phone on the same gate and account cannot be told apart.
 - **Camera.** Only a centred code large enough to be the presented ticket is read; every submitted code stays latched until it has been out of view for 2.2 seconds. The screen stays awake where the browser supports it, and a frozen video stream restarts once before showing a camera error.
 
